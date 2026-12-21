@@ -160,6 +160,7 @@ figure svg text[fill="#16264a"],figure svg text[fill="#c0272d"]{paint-order:stro
 }
 /* Audiobook capítulo por capítulo */
 .audiobar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 18px}
+.audiobar audio{display:none}
 .audiobtn{flex:1 1 260px;min-height:60px;border:0;border-radius:14px;padding:14px 20px;font-weight:900;font-size:1.12rem;background:linear-gradient(180deg,var(--gold2),var(--gold));color:#231a05;box-shadow:0 8px 22px rgba(0,0,0,.4)}
 .audiobtn:active{transform:translateY(1px)}
 .audiostatus{color:var(--gold2);font-weight:800;font-size:.98rem}
@@ -962,17 +963,16 @@ body.audio-open{padding-bottom:300px}
 })();
 </script>
 <script>
-/* Audiobook: lê cada capítulo com a voz do próprio celular (speechSynthesis).
-   Robustez para celular (principalmente Chrome Android):
-   - a fala começa direto no toque, sem espera e sem cancelar à toa
-     (cancelar logo antes de falar pode engolir a primeira frase);
-   - usa qualquer voz em português que o aparelho oferecer, sem exigir
-     voz instalada localmente; se a voz escolhida falhar, tenta a voz
-     padrão do aparelho;
-   - frases curtas, uma por vez;
-   - retomada periódica contra a pausa silenciosa do Chrome Android e
-     vigilância: se a fala não começar, tenta de novo sozinho e, se
-     mesmo assim não der, mostra o erro na tela com botão de tentar. */
+/* Audiobook capítulo por capítulo.
+   Fonte principal: áudio gravado (MP3) de cada capítulo, em arquivo
+   separado ao lado da página — audio/cap01.mp3 até audio/cap19.mp3, na
+   mesma ordem dos capítulos (operacional, depois educacional, sem o
+   quiz). Toca em qualquer aparelho, inclusive dentro do WhatsApp, onde
+   a leitura em voz alta do sistema não está disponível. Os MP3 não vão
+   embutidos no HTML; cada capítulo tem seu elemento <audio> com
+   preload="none", então nada é baixado antes do toque.
+   Se o MP3 falhar (arquivo ausente, sem conexão), cai para a leitura
+   com a voz do próprio celular (speechSynthesis), quando houver. */
 (function(){
   var supported=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
   var sections=Array.prototype.slice.call(document.querySelectorAll('#panel-op section.ch, #panel-edu section.ch'))
@@ -1041,8 +1041,14 @@ body.audio-open{padding-bottom:300px}
     });
     return chunks.filter(Boolean);
   }
+  function fmtTime(s){
+    if(!isFinite(s)||s<0)return '--:--';
+    s=Math.floor(s);
+    var m=Math.floor(s/60),r=s%60;
+    return m+':'+(r<10?'0':'')+r;
+  }
 
-  /* Botão grande em cada capítulo */
+  /* Botão grande + elemento de áudio gravado em cada capítulo */
   var chapters=sections.map(function(sec,i){
     var h2=sec.querySelector('h2');
     var title=clean(h2?h2.textContent:'Capítulo '+(i+1));
@@ -1051,18 +1057,18 @@ body.audio-open{padding-bottom:300px}
     btn.textContent='▶ Ouvir este capítulo';
     btn.setAttribute('aria-label','Ouvir este capítulo: '+title);
     var status=document.createElement('span'); status.className='audiostatus'; status.setAttribute('aria-live','polite');
-    bar.appendChild(btn); bar.appendChild(status);
+    var audio=document.createElement('audio');
+    audio.preload='none';
+    audio.src='audio/cap'+(i+1<10?'0':'')+(i+1)+'.mp3';
+    audio.setAttribute('aria-hidden','true');
+    bar.appendChild(btn); bar.appendChild(status); bar.appendChild(audio);
     if(h2&&h2.nextSibling)sec.insertBefore(bar,h2.nextSibling); else sec.insertBefore(bar,sec.firstChild);
     btn.addEventListener('click',function(){
-      if(!supported){
-        status.textContent='⚠ Este aparelho não tem leitura em voz alta. Tente abrir em outro navegador.';
-        status.classList.add('error'); return;
-      }
-      if(state.current===i&&state.error)retryCurrent();
+      if(state.current===i&&state.error)startChapter(i,false);
       else if(state.current===i&&(state.playing||state.paused))togglePause();
       else startChapter(i,false);
     });
-    return {sec:sec,title:title,btn:btn,status:status};
+    return {sec:sec,title:title,btn:btn,status:status,audio:audio,mp3Failed:false};
   });
 
   /* Player fixo embaixo */
@@ -1070,7 +1076,7 @@ body.audio-open{padding-bottom:300px}
   player.setAttribute('role','region'); player.setAttribute('aria-label','Player do audiobook');
   player.innerHTML='<div class="ap-in">'
     +'<div class="ap-title" id="apTitle"></div>'
-    +'<div class="ap-sub" id="apSub">Voz do celular</div>'
+    +'<div class="ap-sub" id="apSub">Áudio gravado</div>'
     +'<div class="ap-prog"><i id="apBar"></i></div>'
     +'<div class="ap-row">'
     +'<button type="button" id="apPrev">⏮ Anterior</button>'
@@ -1089,9 +1095,11 @@ body.audio-open{padding-bottom:300px}
   var apTitle=player.querySelector('#apTitle'),apSub=player.querySelector('#apSub'),
       apBar=player.querySelector('#apBar'),apPlay=player.querySelector('#apPlay');
 
-  var state={current:-1,chunks:[],idx:0,playing:false,paused:false,rate:1,autoNext:true,
+  /* mode: 'mp3' = áudio gravado; 'tts' = voz do celular (reserva) */
+  var state={current:-1,mode:'mp3',chunks:[],idx:0,playing:false,paused:false,rate:1,autoNext:true,
              token:0,fastEnds:0,chunkStart:0,restartOnResume:false,
-             started:false,retries:0,useVoice:true,error:'',lastActive:0,lastResume:0};
+             started:false,retries:0,useVoice:true,error:'',lastActive:0,lastResume:0,
+             mp3Started:false,buffering:false,loadTimer:null};
   var wakeLock=null;
   function keepAwake(on){
     try{
@@ -1099,6 +1107,30 @@ body.audio-open{padding-bottom:300px}
       if(!on&&wakeLock){wakeLock.release();wakeLock=null;}
     }catch(e){}
   }
+  function clearLoadTimer(){
+    if(state.loadTimer){clearTimeout(state.loadTimer);state.loadTimer=null;}
+  }
+
+  /* Controles do fone / tela de bloqueio, quando o aparelho oferece */
+  function updateMediaSession(){
+    try{
+      if(!('mediaSession' in navigator)||state.current<0)return;
+      navigator.mediaSession.metadata=new MediaMetadata({
+        title:chapters[state.current].title,
+        artist:'Guia NR-37 — Plataformas de Petróleo',
+        album:'Audiobook NR-37'
+      });
+    }catch(e){}
+  }
+  (function(){
+    if(!('mediaSession' in navigator))return;
+    function on(action,fn){try{navigator.mediaSession.setActionHandler(action,fn);}catch(e){}}
+    on('play',function(){if(state.paused)togglePause();});
+    on('pause',function(){if(state.playing&&!state.paused)togglePause();});
+    on('stop',function(){stopAll('');});
+    on('previoustrack',function(){if(state.current>0)startChapter(state.current-1,true);});
+    on('nexttrack',function(){if(state.current+1<chapters.length)startChapter(state.current+1,true);});
+  })();
 
   /* Vozes: qualquer voz em português serve — local ou não. A lista costuma
      vir vazia na primeira chamada e chegar depois pelo evento voiceschanged. */
@@ -1125,13 +1157,13 @@ body.audio-open{padding-bottom:300px}
     if(s.speaking||s.pending||s.paused)s.cancel();
   }
 
-  /* Vigilância a cada segundo enquanto toca:
+  /* Vigilância da voz do celular a cada segundo enquanto ela toca:
      - retoma se o navegador pausou sozinho (pausa silenciosa do Chrome Android);
      - se a frase não começou em 3 s, tenta de novo (na última tentativa, sem
        voz escolhida, só com a voz padrão) e depois mostra o erro na tela;
      - se a frase terminou sem avisar, avança para a próxima. */
   setInterval(function(){
-    if(!supported||!state.playing||state.paused)return;
+    if(!supported||state.mode!=='tts'||!state.playing||state.paused)return;
     var s=window.speechSynthesis,now=Date.now();
     try{
       if(s.paused||now-state.lastResume>5000){state.lastResume=now;s.resume();}
@@ -1152,15 +1184,53 @@ body.audio-open{padding-bottom:300px}
     }
   },1000);
 
+  function timeText(){
+    var a=chapters[state.current].audio;
+    return fmtTime(a.currentTime)+' de '+fmtTime(a.duration);
+  }
+  function statusText(){
+    if(state.mode==='mp3'){
+      if(state.paused)return 'Pausado · '+timeText();
+      if(!state.mp3Started)return 'Carregando áudio…';
+      if(state.buffering)return 'Carregando… · '+timeText();
+      return '🔊 Tocando agora · '+timeText();
+    }
+    return (state.paused?'Pausado':'🔊 Tocando agora')
+      +' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length;
+  }
+  function subText(){
+    var rate=String(state.rate).replace('.',',')+'×';
+    if(state.mode==='mp3'){
+      return (state.paused?'Pausado':(state.mp3Started?'Tocando':'Carregando áudio'))
+        +' · '+timeText()+' · velocidade '+rate+' · áudio gravado';
+    }
+    return (state.paused?'Pausado':'Tocando')
+      +' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length
+      +' · velocidade '+rate+' · voz do celular';
+  }
+  function progressPct(){
+    if(state.mode==='mp3'){
+      var a=chapters[state.current].audio;
+      return (isFinite(a.duration)&&a.duration>0)?Math.min(100,a.currentTime/a.duration*100):0;
+    }
+    return state.chunks.length?Math.round(state.idx/state.chunks.length*100):0;
+  }
+  /* Atualização leve a cada timeupdate do MP3: só progresso e tempos */
+  function updateProgress(){
+    if(state.current<0||state.mode!=='mp3'||state.error)return;
+    apBar.style.width=progressPct()+'%';
+    apSub.textContent=subText();
+    if(state.playing||state.paused)chapters[state.current].status.textContent=statusText();
+  }
   function refreshUI(){
     chapters.forEach(function(ch,i){
       var active=i===state.current&&(state.playing||state.paused);
-      ch.sec.classList.toggle('audio-playing',active&&state.playing);
+      ch.sec.classList.toggle('audio-playing',active&&state.playing&&!state.paused);
       ch.sec.classList.toggle('audio-paused',active&&state.paused);
       ch.btn.textContent=active?(state.paused?'▶ Continuar este capítulo':'⏸ Pausar este capítulo'):'▶ Ouvir este capítulo';
       if(active){
         ch.status.classList.remove('error');
-        ch.status.textContent=(state.paused?'Pausado':'🔊 Tocando agora')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length;
+        ch.status.textContent=statusText();
       }else if(state.error&&i===state.current){
         ch.status.classList.add('error');
         ch.status.textContent='⚠ '+state.error;
@@ -1174,13 +1244,12 @@ body.audio-open{padding-bottom:300px}
     if(state.current>=0&&(state.playing||state.paused||state.error)){
       player.classList.add('on'); document.body.classList.add('audio-open');
       apTitle.textContent=(state.current+1)+' de '+chapters.length+' · '+chapters[state.current].title;
-      apBar.style.width=(state.chunks.length?Math.round(state.idx/state.chunks.length*100):0)+'%';
+      apBar.style.width=progressPct()+'%';
       if(state.error){
         apSub.textContent='⚠ '+state.error;
         apPlay.textContent='▶ Tentar de novo';
       }else{
-        apSub.textContent=(state.paused?'Pausado':'Tocando')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length
-          +' · velocidade '+String(state.rate).replace('.',',')+'× · voz do celular';
+        apSub.textContent=subText();
         apPlay.textContent=state.paused?'▶ Continuar':'⏸ Pausar';
       }
     }else{
@@ -1195,6 +1264,46 @@ body.audio-open{padding-bottom:300px}
     }
     setTimeout(function(){sec.scrollIntoView({behavior:'smooth',block:'start'});},80);
   }
+
+  /* Eventos do MP3 de cada capítulo */
+  chapters.forEach(function(ch,i){
+    var audio=ch.audio;
+    audio.addEventListener('playing',function(){
+      if(i!==state.current||state.mode!=='mp3')return;
+      ch.mp3Failed=false;
+      state.mp3Started=true; state.buffering=false; clearLoadTimer();
+      state.playing=true; state.paused=false; refreshUI();
+    });
+    audio.addEventListener('waiting',function(){
+      if(i!==state.current||state.mode!=='mp3'||state.paused)return;
+      state.buffering=true; updateProgress();
+    });
+    audio.addEventListener('pause',function(){
+      /* Pausa vinda de fora (fone, outro aplicativo): sincroniza a tela.
+         As nossas pausas já ajustam o estado antes, então não duplicam. */
+      if(i!==state.current||state.mode!=='mp3')return;
+      if(state.playing&&!state.paused&&!audio.ended){state.paused=true;refreshUI();}
+    });
+    audio.addEventListener('timeupdate',function(){
+      if(i===state.current)updateProgress();
+    });
+    audio.addEventListener('loadedmetadata',function(){
+      if(i===state.current)updateProgress();
+    });
+    audio.addEventListener('durationchange',function(){
+      if(i===state.current)updateProgress();
+    });
+    audio.addEventListener('ended',function(){
+      if(i!==state.current||state.mode!=='mp3'||!state.playing)return;
+      finishChapter();
+    });
+    audio.addEventListener('error',function(){
+      ch.mp3Failed=true;
+      if(i!==state.current||state.mode!=='mp3')return;
+      if(state.playing||state.paused)fallbackTTS(i);
+    });
+  });
+
   /* Se a voz escolhida não responde, tenta uma vez com a voz padrão do
      aparelho antes de desistir e mostrar o erro. */
   function failOrRetry(msg){
@@ -1205,8 +1314,10 @@ body.audio-open{padding-bottom:300px}
     showError(msg);
   }
   function showError(msg){
-    state.token++; if(supported)cancelIfBusy();
+    state.token++; clearLoadTimer(); if(supported)cancelIfBusy();
     state.playing=false; state.paused=false; state.error=msg;
+    if(state.current>=0&&!chapters[state.current].audio.paused)
+      chapters[state.current].audio.pause();
     keepAwake(false); refreshUI();
   }
   function speakChunk(){
@@ -1247,46 +1358,98 @@ body.audio-open{padding-bottom:300px}
     }
     refreshUI();
   }
+  /* Reserva: o MP3 não tocou, lê o capítulo com a voz do celular */
+  function fallbackTTS(i){
+    if(state.current!==i||state.mode!=='mp3')return;
+    clearLoadTimer();
+    chapters[i].mp3Failed=true;
+    if(!supported){
+      showError('O áudio deste capítulo não carregou. Confira a conexão e toque em “Tentar de novo”.');
+      return;
+    }
+    state.mode='tts'; state.idx=0; state.fastEnds=0; state.retries=0;
+    state.useVoice=true; state.error=''; state.restartOnResume=false;
+    state.chunks=chunkBlocks(chapterBlocks(chapters[i].sec));
+    state.playing=true; state.paused=false;
+    if(!state.chunks.length){showError('Não achei texto para ler neste capítulo.');return;}
+    speakChunk();
+    keepAwake(true);
+  }
+  function playAudio(i){
+    var audio=chapters[i].audio,p;
+    try{p=audio.play();}catch(e){fallbackTTS(i);return;}
+    if(p&&p.catch)p.catch(function(err){
+      if(state.current!==i||state.mode!=='mp3')return;
+      if(err&&err.name==='NotAllowedError'){
+        /* O aparelho pediu um toque para liberar o som */
+        state.paused=true; refreshUI();
+      }else if(err&&err.name==='AbortError'){
+        /* play interrompido por pausa/troca nossa: nada a fazer */
+      }else fallbackTTS(i);
+    });
+  }
   function startChapter(i,scroll){
     state.token++;
     /* Só cancela se já houver fala: cancelar com o aparelho parado, logo
        antes de falar, faz alguns celulares engolirem a primeira frase. */
     if(supported)cancelIfBusy();
-    state.current=i; state.idx=0; state.fastEnds=0; state.retries=0;
-    state.useVoice=true; state.error=''; state.restartOnResume=false;
-    state.chunks=chunkBlocks(chapterBlocks(chapters[i].sec));
+    clearLoadTimer();
+    state.current=i; state.mode='mp3'; state.idx=0; state.chunks=[];
+    state.fastEnds=0; state.retries=0; state.useVoice=true; state.error='';
+    state.restartOnResume=false; state.mp3Started=false; state.buffering=false;
     state.playing=true; state.paused=false;
-    if(!state.chunks.length){showError('Não achei texto para ler neste capítulo.');return;}
-    /* Fala direto, ainda dentro do toque — nada de espera antes. */
-    speakChunk();
+    chapters.forEach(function(ch,j){
+      if(j!==i&&!ch.audio.paused)ch.audio.pause();
+    });
+    var audio=chapters[i].audio;
+    /* Se este MP3 já falhou antes, tenta baixar de novo do zero */
+    if(chapters[i].mp3Failed||audio.error){try{audio.load();}catch(e){}}
+    try{audio.currentTime=0;}catch(e){}
+    audio.playbackRate=state.rate;
     keepAwake(true);
+    refreshUI();
+    playAudio(i);
+    /* Se em 20 s nada do arquivo chegou, usa a voz do celular */
+    state.loadTimer=setTimeout(function(){
+      if(state.current===i&&state.mode==='mp3'&&!state.mp3Started&&audio.readyState<2)
+        fallbackTTS(i);
+    },20000);
+    updateMediaSession();
     if(scroll)showChapter(i);
   }
-  function retryCurrent(){
-    state.error=''; state.retries=0; state.fastEnds=0;
-    state.playing=true; state.paused=false;
-    speakChunk();
-    keepAwake(true);
-  }
   function finishChapter(){
+    clearLoadTimer();
     var next=state.current+1;
     if(state.autoNext&&next<chapters.length){startChapter(next,true);return;}
     var done=state.current;
     state.playing=false; state.paused=false; state.error='';
-    state.current=-1; state.chunks=[]; state.idx=0;
+    state.current=-1; state.chunks=[]; state.idx=0; state.mp3Started=false;
     keepAwake(false); refreshUI();
     if(done>=0)chapters[done].status.textContent='✔ Capítulo terminado';
   }
   function stopAll(msg){
-    state.token++; if(supported)cancelIfBusy();
+    state.token++; clearLoadTimer(); if(supported)cancelIfBusy();
     var cur=state.current;
     state.playing=false; state.paused=false; state.error='';
-    state.current=-1; state.chunks=[]; state.idx=0;
+    state.current=-1; state.chunks=[]; state.idx=0; state.mp3Started=false;
+    chapters.forEach(function(ch){if(!ch.audio.paused)ch.audio.pause();});
+    if(cur>=0){try{chapters[cur].audio.currentTime=0;}catch(e){}}
     keepAwake(false); refreshUI();
     if(msg&&cur>=0)chapters[cur].status.textContent=msg;
   }
   function togglePause(){
-    if(state.error){retryCurrent();return;}
+    if(state.current<0)return;
+    if(state.error){startChapter(state.current,false);return;}
+    if(state.mode==='mp3'){
+      var i=state.current,audio=chapters[i].audio;
+      if(state.playing&&!state.paused){
+        state.paused=true; audio.pause(); refreshUI();
+      }else if(state.paused){
+        state.paused=false; audio.playbackRate=state.rate;
+        playAudio(i); refreshUI();
+      }
+      return;
+    }
     if(state.playing&&!state.paused){
       state.paused=true; window.speechSynthesis.pause(); refreshUI();
     }else if(state.paused){
@@ -1312,8 +1475,12 @@ body.audio-open{padding-bottom:300px}
       player.querySelectorAll('[data-rate]').forEach(function(x){
         x.setAttribute('aria-pressed',x===b?'true':'false');
       });
-      if(state.playing&&!state.paused){state.token++;cancelIfBusy();speakChunk();}
-      else if(state.paused)state.restartOnResume=true;
+      if(state.mode==='mp3'&&state.current>=0){
+        /* No MP3 a velocidade muda na hora, sem recomeçar */
+        chapters[state.current].audio.playbackRate=state.rate;
+      }else if(state.playing&&!state.paused){
+        state.token++;cancelIfBusy();speakChunk();
+      }else if(state.paused)state.restartOnResume=true;
       refreshUI();
     });
   });

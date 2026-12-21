@@ -163,6 +163,8 @@ figure svg text[fill="#16264a"],figure svg text[fill="#c0272d"]{paint-order:stro
 .audiobtn{flex:1 1 260px;min-height:60px;border:0;border-radius:14px;padding:14px 20px;font-weight:900;font-size:1.12rem;background:linear-gradient(180deg,var(--gold2),var(--gold));color:#231a05;box-shadow:0 8px 22px rgba(0,0,0,.4)}
 .audiobtn:active{transform:translateY(1px)}
 .audiostatus{color:var(--gold2);font-weight:800;font-size:.98rem}
+.audiostatus:not(:empty){flex:1 1 100%}
+.audiostatus.error{color:#ffd7da;background:rgba(192,39,45,.22);border:2px solid var(--red2);border-radius:12px;padding:12px 14px;font-size:1.02rem;line-height:1.45}
 section.ch.audio-playing{border:3px solid var(--gold);box-shadow:0 0 0 3px rgba(220,186,122,.25)}
 section.ch.audio-paused{border:3px solid var(--warn)}
 #audioPlayer{position:fixed;left:0;right:0;bottom:0;z-index:55;background:rgba(10,16,30,.97);border-top:3px solid var(--gold);padding:12px 14px calc(12px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));display:none}
@@ -961,7 +963,16 @@ body.audio-open{padding-bottom:300px}
 </script>
 <script>
 /* Audiobook: lê cada capítulo com a voz do próprio celular (speechSynthesis).
-   Sem arquivo de áudio externo: funciona sem internet depois que a página abre. */
+   Robustez para celular (principalmente Chrome Android):
+   - a fala começa direto no toque, sem espera e sem cancelar à toa
+     (cancelar logo antes de falar pode engolir a primeira frase);
+   - usa qualquer voz em português que o aparelho oferecer, sem exigir
+     voz instalada localmente; se a voz escolhida falhar, tenta a voz
+     padrão do aparelho;
+   - frases curtas, uma por vez;
+   - retomada periódica contra a pausa silenciosa do Chrome Android e
+     vigilância: se a fala não começar, tenta de novo sozinho e, se
+     mesmo assim não der, mostra o erro na tela com botão de tentar. */
 (function(){
   var supported=('speechSynthesis' in window)&&('SpeechSynthesisUtterance' in window);
   var sections=Array.prototype.slice.call(document.querySelectorAll('#panel-op section.ch, #panel-edu section.ch'))
@@ -1012,23 +1023,21 @@ body.audio-open{padding-bottom:300px}
     });
     return out;
   }
+  /* Uma frase curta por vez: frase longa é onde a voz do celular trava. */
   function chunkBlocks(blocks){
     var chunks=[];
     blocks.forEach(function(b){
-      var parts=b.match(/[^.!?;:]+[.!?;:]?/g)||[b];
-      var cur='';
+      var parts=b.match(/[^.!?]+[.!?]+["'”)]?|[^.!?]+$/g)||[b];
       parts.forEach(function(p){
         p=p.trim(); if(!p)return;
-        while(p.length>200){
-          var cut=p.lastIndexOf(',',200); if(cut<80)cut=p.lastIndexOf(' ',200);
-          if(cut<80)cut=200;
-          if(cur){chunks.push(cur);cur='';}
+        while(p.length>140){
+          var cut=Math.max(p.lastIndexOf(',',140),p.lastIndexOf(';',140),p.lastIndexOf(':',140));
+          if(cut<60)cut=p.lastIndexOf(' ',140);
+          if(cut<60)cut=140;
           chunks.push(p.slice(0,cut+1).trim()); p=p.slice(cut+1).trim();
         }
-        if((cur+' '+p).length>190){if(cur)chunks.push(cur);cur=p;}
-        else cur=cur?cur+' '+p:p;
+        if(p)chunks.push(p);
       });
-      if(cur)chunks.push(cur);
     });
     return chunks.filter(Boolean);
   }
@@ -1045,8 +1054,12 @@ body.audio-open{padding-bottom:300px}
     bar.appendChild(btn); bar.appendChild(status);
     if(h2&&h2.nextSibling)sec.insertBefore(bar,h2.nextSibling); else sec.insertBefore(bar,sec.firstChild);
     btn.addEventListener('click',function(){
-      if(!supported){status.textContent='Este aparelho não tem leitura em voz alta.';return;}
-      if(state.current===i&&(state.playing||state.paused))togglePause();
+      if(!supported){
+        status.textContent='⚠ Este aparelho não tem leitura em voz alta. Tente abrir em outro navegador.';
+        status.classList.add('error'); return;
+      }
+      if(state.current===i&&state.error)retryCurrent();
+      else if(state.current===i&&(state.playing||state.paused))togglePause();
       else startChapter(i,false);
     });
     return {sec:sec,title:title,btn:btn,status:status};
@@ -1057,7 +1070,7 @@ body.audio-open{padding-bottom:300px}
   player.setAttribute('role','region'); player.setAttribute('aria-label','Player do audiobook');
   player.innerHTML='<div class="ap-in">'
     +'<div class="ap-title" id="apTitle"></div>'
-    +'<div class="ap-sub" id="apSub">Voz do celular · sem internet com a voz instalada no aparelho</div>'
+    +'<div class="ap-sub" id="apSub">Voz do celular</div>'
     +'<div class="ap-prog"><i id="apBar"></i></div>'
     +'<div class="ap-row">'
     +'<button type="button" id="apPrev">⏮ Anterior</button>'
@@ -1076,7 +1089,9 @@ body.audio-open{padding-bottom:300px}
   var apTitle=player.querySelector('#apTitle'),apSub=player.querySelector('#apSub'),
       apBar=player.querySelector('#apBar'),apPlay=player.querySelector('#apPlay');
 
-  var state={current:-1,chunks:[],idx:0,playing:false,paused:false,rate:1,autoNext:true,token:0,fastEnds:0,chunkStart:0,restartOnResume:false};
+  var state={current:-1,chunks:[],idx:0,playing:false,paused:false,rate:1,autoNext:true,
+             token:0,fastEnds:0,chunkStart:0,restartOnResume:false,
+             started:false,retries:0,useVoice:true,error:'',lastActive:0,lastResume:0};
   var wakeLock=null;
   function keepAwake(on){
     try{
@@ -1084,21 +1099,58 @@ body.audio-open{padding-bottom:300px}
       if(!on&&wakeLock){wakeLock.release();wakeLock=null;}
     }catch(e){}
   }
+
+  /* Vozes: qualquer voz em português serve — local ou não. A lista costuma
+     vir vazia na primeira chamada e chegar depois pelo evento voiceschanged. */
+  var voices=[];
+  function loadVoices(){
+    try{voices=window.speechSynthesis.getVoices()||[];}catch(e){voices=[];}
+    return voices;
+  }
   function pickVoice(){
-    var vs=window.speechSynthesis.getVoices()||[];
-    /* Prefere voz instalada no aparelho (localService): é a que lê sem internet. */
-    return vs.filter(function(v){return /^pt[-_]BR/i.test(v.lang)&&v.localService;})[0]
-        || vs.filter(function(v){return /^pt[-_]BR/i.test(v.lang);})[0]
-        || vs.filter(function(v){return /^pt/i.test(v.lang)&&v.localService;})[0]
-        || vs.filter(function(v){return /^pt/i.test(v.lang);})[0] || null;
+    if(!voices.length)loadVoices();
+    return voices.filter(function(v){return /^pt[-_]BR/i.test(v.lang||'');})[0]
+        || voices.filter(function(v){return /^pt/i.test(v.lang||'');})[0]
+        || null;
   }
-  if(supported&&window.speechSynthesis.onvoiceschanged!==undefined){
-    window.speechSynthesis.onvoiceschanged=function(){pickVoice();};
+  if(supported){
+    loadVoices();
+    if(window.speechSynthesis.addEventListener)
+      window.speechSynthesis.addEventListener('voiceschanged',loadVoices);
+    else if(window.speechSynthesis.onvoiceschanged!==undefined)
+      window.speechSynthesis.onvoiceschanged=loadVoices;
   }
-  /* Alguns navegadores "engasgam" em leitura longa: retoma periodicamente. */
+  function cancelIfBusy(){
+    var s=window.speechSynthesis;
+    if(s.speaking||s.pending||s.paused)s.cancel();
+  }
+
+  /* Vigilância a cada segundo enquanto toca:
+     - retoma se o navegador pausou sozinho (pausa silenciosa do Chrome Android);
+     - se a frase não começou em 3 s, tenta de novo (na última tentativa, sem
+       voz escolhida, só com a voz padrão) e depois mostra o erro na tela;
+     - se a frase terminou sem avisar, avança para a próxima. */
   setInterval(function(){
-    if(state.playing&&!state.paused&&supported)window.speechSynthesis.resume();
-  },10000);
+    if(!supported||!state.playing||state.paused)return;
+    var s=window.speechSynthesis,now=Date.now();
+    try{
+      if(s.paused||now-state.lastResume>5000){state.lastResume=now;s.resume();}
+    }catch(e){}
+    if(s.speaking||s.pending){state.lastActive=now;return;}
+    if(!state.started&&now-state.chunkStart>3000){
+      if(state.retries<2){
+        state.retries++;
+        if(state.retries>=2)state.useVoice=false;
+        state.token++;
+        try{s.cancel();}catch(e){}
+        speakChunk();
+      }else{
+        showError('O áudio não começou neste aparelho. Confira se o volume está alto e toque em “Tentar de novo”. Se continuar sem som, abra o guia em outro navegador.');
+      }
+    }else if(state.started&&now-state.lastActive>3000){
+      state.idx++; refreshUI(); speakChunk();
+    }
+  },1000);
 
   function refreshUI(){
     chapters.forEach(function(ch,i){
@@ -1106,17 +1158,31 @@ body.audio-open{padding-bottom:300px}
       ch.sec.classList.toggle('audio-playing',active&&state.playing);
       ch.sec.classList.toggle('audio-paused',active&&state.paused);
       ch.btn.textContent=active?(state.paused?'▶ Continuar este capítulo':'⏸ Pausar este capítulo'):'▶ Ouvir este capítulo';
-      ch.status.textContent=active
-        ?(state.paused?'Pausado':'🔊 Tocando agora')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length
-        :'';
+      if(active){
+        ch.status.classList.remove('error');
+        ch.status.textContent=(state.paused?'Pausado':'🔊 Tocando agora')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length;
+      }else if(state.error&&i===state.current){
+        ch.status.classList.add('error');
+        ch.status.textContent='⚠ '+state.error;
+      }else if(ch.status.classList.contains('error')){
+        ch.status.classList.remove('error');
+        ch.status.textContent='';
+      }else if(!active&&i!==state.current){
+        ch.status.textContent='';
+      }
     });
-    if(state.current>=0&&(state.playing||state.paused)){
+    if(state.current>=0&&(state.playing||state.paused||state.error)){
       player.classList.add('on'); document.body.classList.add('audio-open');
       apTitle.textContent=(state.current+1)+' de '+chapters.length+' · '+chapters[state.current].title;
-      apSub.textContent=(state.paused?'Pausado':'Tocando')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length
-        +' · velocidade '+String(state.rate).replace('.',',')+'× · voz do celular';
       apBar.style.width=(state.chunks.length?Math.round(state.idx/state.chunks.length*100):0)+'%';
-      apPlay.textContent=state.paused?'▶ Continuar':'⏸ Pausar';
+      if(state.error){
+        apSub.textContent='⚠ '+state.error;
+        apPlay.textContent='▶ Tentar de novo';
+      }else{
+        apSub.textContent=(state.paused?'Pausado':'Tocando')+' · parte '+(Math.min(state.idx+1,state.chunks.length))+' de '+state.chunks.length
+          +' · velocidade '+String(state.rate).replace('.',',')+'× · voz do celular';
+        apPlay.textContent=state.paused?'▶ Continuar':'⏸ Pausar';
+      }
     }else{
       player.classList.remove('on'); document.body.classList.remove('audio-open');
     }
@@ -1129,59 +1195,105 @@ body.audio-open{padding-bottom:300px}
     }
     setTimeout(function(){sec.scrollIntoView({behavior:'smooth',block:'start'});},80);
   }
+  /* Se a voz escolhida não responde, tenta uma vez com a voz padrão do
+     aparelho antes de desistir e mostrar o erro. */
+  function failOrRetry(msg){
+    if(state.useVoice&&pickVoice()){
+      state.useVoice=false; state.fastEnds=0; state.retries=0;
+      state.token++; cancelIfBusy(); speakChunk(); return;
+    }
+    showError(msg);
+  }
+  function showError(msg){
+    state.token++; if(supported)cancelIfBusy();
+    state.playing=false; state.paused=false; state.error=msg;
+    keepAwake(false); refreshUI();
+  }
   function speakChunk(){
     if(state.idx>=state.chunks.length){finishChapter();return;}
     var myToken=state.token;
     var u=new SpeechSynthesisUtterance(state.chunks[state.idx]);
-    u.lang='pt-BR'; u.rate=state.rate;
-    var v=pickVoice(); if(v)u.voice=v;
-    state.chunkStart=Date.now();
+    u.lang='pt-BR'; u.rate=state.rate; u.volume=1; u.pitch=1;
+    if(state.useVoice){var v=pickVoice(); if(v)u.voice=v;}
+    state.started=false; state.chunkStart=Date.now(); state.lastActive=Date.now();
+    u.onstart=function(){
+      if(myToken!==state.token)return;
+      state.started=true; state.retries=0; state.lastActive=Date.now(); refreshUI();
+    };
     u.onend=function(){
       if(myToken!==state.token||!state.playing)return;
       if(Date.now()-state.chunkStart<300){state.fastEnds++;}else state.fastEnds=0;
-      if(state.fastEnds>=4){stopAll('A voz deste aparelho não respondeu. Tente de novo ou use outro navegador.');return;}
+      if(state.fastEnds>=4){
+        failOrRetry('A voz deste aparelho não respondeu. Toque em “Tentar de novo” e, se continuar sem som, abra o guia em outro navegador.');
+        return;
+      }
       state.idx++; refreshUI(); speakChunk();
     };
     u.onerror=function(e){
-      if(myToken!==state.token)return;
-      if(e&&(e.error==='interrupted'||e.error==='canceled'))return;
-      stopAll('A leitura parou neste aparelho. Toque em “Ouvir este capítulo” para tentar de novo.');
+      if(myToken!==state.token||!state.playing)return;
+      var err=e&&e.error;
+      /* Cancelamento nosso já é filtrado pelo token; se foi de fora, a
+         vigilância percebe a fala parada e tenta de novo. */
+      if(err==='interrupted'||err==='canceled')return;
+      failOrRetry('A leitura parou neste aparelho'+(err?' ('+err+')':'')+'. Toque em “Tentar de novo”.');
     };
-    window.speechSynthesis.speak(u);
+    try{
+      /* Destrava uma pausa esquecida de uma leitura anterior. */
+      window.speechSynthesis.resume();
+      window.speechSynthesis.speak(u);
+    }catch(e){
+      failOrRetry('A leitura não começou neste aparelho. Toque em “Tentar de novo”.');
+      return;
+    }
     refreshUI();
   }
   function startChapter(i,scroll){
-    state.token++; window.speechSynthesis.cancel();
-    state.current=i; state.idx=0; state.fastEnds=0; state.restartOnResume=false;
+    state.token++;
+    /* Só cancela se já houver fala: cancelar com o aparelho parado, logo
+       antes de falar, faz alguns celulares engolirem a primeira frase. */
+    if(supported)cancelIfBusy();
+    state.current=i; state.idx=0; state.fastEnds=0; state.retries=0;
+    state.useVoice=true; state.error=''; state.restartOnResume=false;
     state.chunks=chunkBlocks(chapterBlocks(chapters[i].sec));
     state.playing=true; state.paused=false;
+    if(!state.chunks.length){showError('Não achei texto para ler neste capítulo.');return;}
+    /* Fala direto, ainda dentro do toque — nada de espera antes. */
+    speakChunk();
     keepAwake(true);
     if(scroll)showChapter(i);
+  }
+  function retryCurrent(){
+    state.error=''; state.retries=0; state.fastEnds=0;
+    state.playing=true; state.paused=false;
     speakChunk();
+    keepAwake(true);
   }
   function finishChapter(){
     var next=state.current+1;
     if(state.autoNext&&next<chapters.length){startChapter(next,true);return;}
     var done=state.current;
-    state.playing=false; state.paused=false; state.current=-1; state.chunks=[]; state.idx=0;
+    state.playing=false; state.paused=false; state.error='';
+    state.current=-1; state.chunks=[]; state.idx=0;
     keepAwake(false); refreshUI();
     if(done>=0)chapters[done].status.textContent='✔ Capítulo terminado';
   }
   function stopAll(msg){
-    state.token++; if(supported)window.speechSynthesis.cancel();
+    state.token++; if(supported)cancelIfBusy();
     var cur=state.current;
-    state.playing=false; state.paused=false; state.current=-1; state.chunks=[]; state.idx=0;
+    state.playing=false; state.paused=false; state.error='';
+    state.current=-1; state.chunks=[]; state.idx=0;
     keepAwake(false); refreshUI();
     if(msg&&cur>=0)chapters[cur].status.textContent=msg;
   }
   function togglePause(){
+    if(state.error){retryCurrent();return;}
     if(state.playing&&!state.paused){
       state.paused=true; window.speechSynthesis.pause(); refreshUI();
     }else if(state.paused){
       state.paused=false;
       if(state.restartOnResume){
         state.restartOnResume=false; state.token++;
-        window.speechSynthesis.cancel(); speakChunk();
+        cancelIfBusy(); speakChunk();
       }else window.speechSynthesis.resume();
       refreshUI();
     }
@@ -1200,7 +1312,7 @@ body.audio-open{padding-bottom:300px}
       player.querySelectorAll('[data-rate]').forEach(function(x){
         x.setAttribute('aria-pressed',x===b?'true':'false');
       });
-      if(state.playing&&!state.paused){state.token++;window.speechSynthesis.cancel();speakChunk();}
+      if(state.playing&&!state.paused){state.token++;cancelIfBusy();speakChunk();}
       else if(state.paused)state.restartOnResume=true;
       refreshUI();
     });

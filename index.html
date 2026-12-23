@@ -204,6 +204,15 @@ body.audio-open{padding-bottom:300px}
 section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
 .audiobook-sec .audiobar{margin:10px 0}
 .audiobook-sec .audiobtn{text-align:left}
+/* Favoritos (localStorage) + busca com sinônimos — 23/12/2026 */
+#favBox{margin:14px 0 2px}
+#favBox h3{color:var(--gold2);font-size:1.08rem;margin:0 0 8px}
+#favEmpty{color:var(--mut);margin:0;font-size:.97rem}
+.favnav{margin:0}
+.favnav button{flex:1 1 42%;min-height:56px;text-align:center;background:var(--card);border:2px solid var(--gold);color:var(--gold2);border-radius:12px;padding:13px 10px;font-weight:900;font-size:1rem}
+.favbtn{display:inline-flex;align-items:center;gap:8px;min-height:52px;margin:4px 0 14px;background:transparent;border:2px solid var(--line);color:var(--mut);border-radius:999px;padding:10px 18px;font-weight:900;font-size:1rem}
+.favbtn[aria-pressed="true"]{background:linear-gradient(180deg,var(--gold2),var(--gold));color:#231a05;border-color:var(--gold)}
+section.ch.is-fav{border-color:var(--gold)}
 </style>
 
 </head>
@@ -245,7 +254,7 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
 <section class="topblock" aria-label="Busca e acesso rápido">
     <p class="kicker">Guia NR-37 · Instrutor Almeida</p>
     <h2 class="guide-title">NR-37 — Plataformas de Petróleo</h2>
-    <p class="mut">Busque por um tema (ex.: cesta, H₂S, reciclagem, muster) ou use o acesso rápido abaixo.</p>
+    <p class="mut">Busque por um tema — pode ser sem acento e com sinônimo (ex.: gas, baleeira, treinamento, cesta, muster) — ou use o acesso rápido abaixo. Toque em ☆ Favoritar numa seção para ela ficar salva aqui neste aparelho.</p>
     <div class="searchbox" role="search">
       <input id="guideSearch" type="search" placeholder="🔎 Buscar no guia…" aria-label="Buscar no guia" autocomplete="off">
       <button id="guideSearchBtn" type="button">Buscar</button>
@@ -258,6 +267,11 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
       <a data-goto="op" href="#fluxos">Posso embarcar / operar?</a>
       <a data-goto="op" href="#checks">Checklists marcáveis</a>
       <a data-goto="op" href="#muster">Emergência e muster</a>
+    </div>
+    <div id="favBox" aria-label="Seções favoritas">
+      <h3>⭐ Favoritos</h3>
+      <div id="favList" class="quicknav favnav"></div>
+      <p id="favEmpty">Nenhuma seção favoritada ainda. Toque em ☆ Favoritar no começo de uma seção e ela aparece aqui, salva neste aparelho.</p>
     </div>
   </section>
 
@@ -1018,7 +1032,7 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
   }
   function chapterBlocks(sec){
     var clone=sec.cloneNode(true);
-    clone.querySelectorAll('.audiobar,.quicknav,svg,img,script,style').forEach(function(n){n.remove();});
+    clone.querySelectorAll('.audiobar,.quicknav,.favbtn,svg,img,script,style').forEach(function(n){n.remove();});
     var sel='h2,h3,h4,h5,p,li,tr,button,.now,.dontline,.note,.alert,.decide,.kititem,.info-title,.info-rhythm,.info-foot,figcaption';
     var out=[];
     clone.querySelectorAll(sel).forEach(function(el){
@@ -1507,9 +1521,107 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
 </script>
 
 <script>
-/* Auditoria 22/12/2026: busca funcional no guia + acesso rápido entre abas. */
+/* Busca com sinônimos/sem acento + favoritos em localStorage — 23/12/2026.
+   Aprimora a busca da auditoria de 22/12/2026, sem mudar a abertura
+   (título -> busca -> acesso rápido -> audiobook). */
 (function(){
   function norm(s){return (s||'').toLowerCase().replace(/₂/g,'2').replace(/₃/g,'3').replace(/₄/g,'4').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');}
+  /* Sinônimos do vocabulário offshore/NR-37: chave e valores já sem acento.
+     Quem digita "gas", "baleeira" ou "treinamento" acha a seção certa mesmo
+     que o texto use outro termo. */
+  var SYN={
+    'gas':['h2s','vazamento','detector','atmosfera'],
+    'h2s':['gas','sulfidrico','vazamento','detector'],
+    'sulfidrico':['h2s','gas'],
+    'vazamento':['gas','h2s','detector','deteccao'],
+    'detector':['gas','deteccao','h2s'],
+    'incendio':['fogo','extintor','brigada','combate'],
+    'fogo':['incendio','extintor','brigada'],
+    'extintor':['incendio','fogo'],
+    'brigada':['incendio','resposta a emergencias','pre'],
+    'baleeira':['bote','abandono','evacuacao','muster'],
+    'bote':['baleeira','abandono','evacuacao'],
+    'abandono':['evacuacao','baleeira','muster','ponto de encontro'],
+    'evacuacao':['abandono','muster','baleeira','evam'],
+    'muster':['ponto de encontro','abandono','pre'],
+    'encontro':['muster','ponto de encontro'],
+    'cesta':['transferencia de pessoas','embarcacao','guindaste'],
+    'transferencia':['cesta','embarcacao','gangway'],
+    'gangway':['transferencia','embarcacao','acesso'],
+    'embarcacao':['cesta','transferencia','atracadouro'],
+    'barco':['embarcacao','cesta','transferencia'],
+    'navio':['embarcacao','plataforma'],
+    'helicoptero':['heliponto','evam','aeromédica','evacuacao aeromedica'],
+    'heliponto':['helicoptero','evam'],
+    'evam':['evacuacao aeromedica','helicoptero','decolagem'],
+    'aeromedica':['evam','helicoptero'],
+    'treinamento':['capacitacao','curso','reciclagem','briefing'],
+    'curso':['treinamento','capacitacao','reciclagem'],
+    'capacitacao':['treinamento','curso'],
+    'reciclagem':['treinamento','validade','renovacao'],
+    'validade':['reciclagem','prazo','vencimento'],
+    'vencimento':['validade','reciclagem','prazo'],
+    'briefing':['embarque','treinamento basico'],
+    'embarque':['briefing','acesso','treinamento basico'],
+    'desembarque':['acesso','controle de acesso'],
+    'epi':['equipamento de protecao','protecao individual'],
+    'colete':['salva-vidas','abandono','muster'],
+    'guindaste':['icamento','movimentacao de cargas','sinaleiro','carga'],
+    'icamento':['guindaste','movimentacao de cargas','carga'],
+    'carga':['movimentacao de cargas','guindaste','sinaleiro'],
+    'sinaleiro':['guindaste','movimentacao de cargas'],
+    'vento':['guindaste','cesta','limite','onda'],
+    'onda':['cesta','embarcacao','limite','vento'],
+    'mar':['onda','embarcacao','cesta'],
+    'altura':['queda','cinto','trabalho em altura'],
+    'queda':['altura','cinto'],
+    'eletrica':['eletricidade','alta tensao','choque'],
+    'eletricidade':['eletrica','alta tensao'],
+    'choque':['eletrica','alta tensao'],
+    'tensao':['alta tensao','eletrica'],
+    'confinado':['espaco confinado','atmosfera','gas'],
+    'permissao':['permissao de trabalho','pt'],
+    'pt':['permissao de trabalho'],
+    'risco':['analise de riscos','pgr','perigo'],
+    'perigo':['risco','analise de riscos'],
+    'pgr':['analise de riscos','gerenciamento de riscos'],
+    'sesmt':['saude a bordo','tecnico de seguranca'],
+    'ciplat':['comissao','representantes eleitos'],
+    'comissao':['ciplat'],
+    'saude':['profissional de saude','sesmt','medico'],
+    'medico':['profissional de saude','saude a bordo'],
+    'enfermeiro':['profissional de saude','saude a bordo'],
+    'alimento':['alimentacao','manipuladores','cozinha'],
+    'alimentacao':['alimento','manipuladores','vivencia'],
+    'cozinha':['alimentacao','manipuladores de alimentos'],
+    'acidente':['incidente','comunicacao','investigacao'],
+    'incidente':['acidente','comunicacao','investigacao'],
+    'dim':['declaracao da instalacao maritima','documentacao'],
+    'documento':['documentacao','dim','registros'],
+    'sindicato':['comunicacao','doenca','acidente'],
+    'inspecao':['fiscalizacao','comunicacao','sinalizacao'],
+    'fiscalizacao':['inspecao'],
+    'pre':['plano de resposta a emergencias','muster','emergencia'],
+    'emergencia':['pre','muster','situacoes criticas'],
+    'radiacao':['radioativo','drenagem','residuos'],
+    'residuo':['residuos','drenagem'],
+    'pressao':['vasos de pressao','eletrica'],
+    'quimica':['substancias perigosas','perigosas'],
+    'offshore':['plataforma','petroleo','embarque'],
+    'plataforma':['petroleo','offshore','nr-37'],
+    'petroleo':['plataforma','nr-37'],
+    'nr37':['nr-37','nr 37'],
+    'glossario':['siglas','termos'],
+    'quiz':['perguntas','teste'],
+    'kit':['equipamentos','kits detalhados']
+  };
+  function expandToken(tok){
+    var out=[tok];
+    if(tok.length>3&&tok.charAt(tok.length-1)==='s')out.push(tok.slice(0,-1));
+    var syn=SYN[tok]||SYN[out[out.length-1]]||[];
+    syn.forEach(function(s){var n=norm(s).trim();if(n&&out.indexOf(n)===-1)out.push(n);});
+    return out;
+  }
   function activatePanel(key){
     document.querySelectorAll('.tab').forEach(function(tab){
       tab.setAttribute('aria-selected', tab.getAttribute('data-tab')===key ? 'true' : 'false');
@@ -1530,14 +1642,21 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
   var results=document.getElementById('searchResults');
   var status=document.getElementById('searchStatus');
   if(!input||!results)return;
-  var index=[];
+  function slug(s){return norm(s).replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60)||'secao';}
+  var index=[],usedIds={};
   document.querySelectorAll('.panel').forEach(function(panel){
     var key=panel.id.replace('panel-','');
     panel.querySelectorAll('section.ch').forEach(function(sec){
       var h2=sec.querySelector('h2');
       var title=h2?h2.textContent.trim():'Seção';
+      if(!sec.id){
+        var base='sec-'+key+'-'+slug(title),id=base,n=2;
+        while(usedIds[id]||document.getElementById(id)){id=base+'-'+n;n++;}
+        sec.id=id;
+      }
+      usedIds[sec.id]=true;
       var text=(sec.textContent||'').replace(/\s+/g,' ').trim();
-      index.push({key:key,sec:sec,title:title,text:text,ntext:norm(text),ntitle:norm(title)});
+      index.push({key:key,sec:sec,id:sec.id,title:title,text:text,ntext:norm(text),ntitle:norm(title)});
     });
   });
   function goTo(item){
@@ -1546,24 +1665,118 @@ section.ch.search-hit{outline:4px solid var(--gold);outline-offset:3px}
     item.sec.classList.add('search-hit');
     setTimeout(function(){item.sec.classList.remove('search-hit');},2600);
   }
+  /* ---- Favoritos: localStorage, com reserva em memória se o aparelho bloquear ---- */
+  var FAV_KEY='guia-nr37-favoritos-v1',favMem=null;
+  function loadFavs(){
+    if(favMem)return favMem;
+    try{
+      var raw=window.localStorage.getItem(FAV_KEY);
+      var arr=raw?JSON.parse(raw):[];
+      favMem=Array.isArray(arr)?arr.filter(function(f){return f&&f.id;}):[];
+    }catch(e){favMem=[];}
+    return favMem;
+  }
+  function saveFavs(){
+    try{window.localStorage.setItem(FAV_KEY,JSON.stringify(favMem||[]));}catch(e){/* fica só nesta abertura */}
+  }
+  function isFav(id){return loadFavs().some(function(f){return f.id===id;});}
+  var favList=document.getElementById('favList');
+  var favEmpty=document.getElementById('favEmpty');
+  function renderFavs(){
+    var favs=loadFavs();
+    if(favList){
+      favList.innerHTML='';
+      favs.forEach(function(f){
+        var item=null;
+        index.forEach(function(it){if(it.id===f.id)item=it;});
+        var btn=document.createElement('button');
+        btn.type='button';
+        btn.textContent='★ '+(item?item.title:(f.title||'Seção favorita'));
+        btn.setAttribute('aria-label','Ir para a seção favorita: '+btn.textContent);
+        btn.addEventListener('click',function(){
+          if(item)goTo(item);
+        });
+        favList.appendChild(btn);
+      });
+    }
+    if(favEmpty)favEmpty.style.display=favs.length?'none':'';
+    index.forEach(function(it){
+      var on=isFav(it.id);
+      it.sec.classList.toggle('is-fav',on);
+      if(it.favBtn){
+        it.favBtn.setAttribute('aria-pressed',on?'true':'false');
+        it.favBtn.textContent=on?'★ Favorito — toque para remover':'☆ Favoritar esta seção';
+      }
+    });
+  }
+  function toggleFav(item){
+    var favs=loadFavs();
+    if(isFav(item.id))favMem=favs.filter(function(f){return f.id!==item.id;});
+    else favMem=favs.concat([{id:item.id,title:item.title,key:item.key}]);
+    saveFavs();renderFavs();
+  }
+  /* Botão de favoritar no começo de cada seção (depois do índice da busca,
+     para o texto do botão não entrar na busca nem no audiobook). */
+  index.forEach(function(item){
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='favbtn';
+    btn.setAttribute('aria-pressed','false');
+    btn.setAttribute('aria-label','Favoritar a seção: '+item.title);
+    btn.textContent='☆ Favoritar esta seção';
+    btn.addEventListener('click',function(ev){ev.stopPropagation();toggleFav(item);});
+    var h2=item.sec.querySelector('h2');
+    if(h2&&h2.nextSibling)item.sec.insertBefore(btn,h2.nextSibling);
+    else if(h2)item.sec.appendChild(btn);
+    else item.sec.insertBefore(btn,item.sec.firstChild);
+    item.favBtn=btn;
+  });
+  renderFavs();
+  /* ---- Busca: sem acento, por palavras, com sinônimos e ranking ---- */
   function run(){
     var q=norm(input.value).trim();
     results.innerHTML='';
     if(q.length<2){status.textContent=q?'Digite pelo menos 2 letras.':'';return;}
-    var hits=index.filter(function(it){return it.ntext.indexOf(q)!==-1;});
-    hits.sort(function(a,b){
-      var at=a.ntitle.indexOf(q)!==-1?0:1, bt=b.ntitle.indexOf(q)!==-1?0:1;
-      return at-bt;
+    var tokens=q.split(' ').filter(function(w){return w.length>=2;});
+    if(!tokens.length){status.textContent='Digite pelo menos 2 letras.';return;}
+    var groups=tokens.map(expandToken);
+    var hits=[];
+    index.forEach(function(it){
+      var score=0,matched=0,snippetTerm='';
+      if(it.ntitle.indexOf(q)!==-1)score+=15;
+      if(it.ntext.indexOf(q)!==-1)score+=8;
+      groups.forEach(function(terms){
+        var best=0;
+        terms.forEach(function(term,ti){
+          var inTitle=it.ntitle.indexOf(term)!==-1;
+          var inText=it.ntext.indexOf(term)!==-1;
+          if(!inTitle&&!inText)return;
+          var s=inTitle?(ti===0?10:6):(ti===0?4:2);
+          if(s>best)best=s;
+          if(inText&&(!snippetTerm||ti===0))snippetTerm=term;
+        });
+        if(best>0){matched++;score+=best;}
+      });
+      if(matched>0)hits.push({item:it,score:score,matched:matched,term:snippetTerm||q});
     });
-    if(!hits.length){status.textContent='Nada encontrado para “'+input.value.trim()+'”. Tente outra palavra.';return;}
-    status.textContent=hits.length+(hits.length===1?' seção encontrada:':' seções encontradas:');
-    hits.slice(0,12).forEach(function(it){
-      var pos=it.ntext.indexOf(q);
+    hits.sort(function(a,b){
+      if(b.matched!==a.matched)return b.matched-a.matched;
+      if(b.score!==a.score)return b.score-a.score;
+      return a.item.title<b.item.title?-1:1;
+    });
+    if(!hits.length){
+      status.textContent='Nada encontrado para “'+input.value.trim()+'”. Tente outra palavra — ex.: gas, baleeira, treinamento, cesta, muster.';
+      return;
+    }
+    status.textContent=hits.length+(hits.length===1?' seção encontrada:':' seções encontradas:')+' (busca sem acento e com sinônimos)';
+    hits.slice(0,12).forEach(function(hit){
+      var it=hit.item;
+      var pos=it.ntext.indexOf(hit.term);
+      if(pos===-1)pos=0;
       var start=Math.max(0,pos-70);
-      var snippet=(start>0?'…':'')+it.text.slice(start,pos+q.length+90)+'…';
+      var snippet=(start>0?'…':'')+it.text.slice(start,pos+hit.term.length+90)+'…';
       var btn=document.createElement('button');
       btn.type='button'; btn.className='sr';
-      var strong=document.createElement('strong'); strong.textContent=it.title;
+      var strong=document.createElement('strong'); strong.textContent=(isFav(it.id)?'★ ':'')+it.title;
       var span=document.createElement('span'); span.textContent=snippet;
       btn.appendChild(strong); btn.appendChild(span);
       btn.addEventListener('click',function(){goTo(it);});

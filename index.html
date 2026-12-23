@@ -1791,5 +1791,36 @@ section.ch.is-fav{border-color:var(--gold)}
   });
 })();
 </script>
+
+<!-- campo-v1: alvos grandes, modo sol, sinonimos de busca (23/12/2026) -->
+<style>
+button,[role="button"],input,select,summary{min-height:48px}
+label{min-height:48px}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+#campo-bar{position:fixed;right:10px;bottom:10px;z-index:9999;display:flex;gap:8px}
+#campo-bar button,#campo-bar a{min-height:48px;min-width:48px;padding:10px 14px;border-radius:999px;border:2px solid #111;background:#f59e0b;color:#111;font-weight:700;font-size:15px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+#campo-bar a.campo-192{background:#dc2626;color:#fff;border-color:#fff}
+body.campo-sol{background:#fff!important;color:#000!important}
+body.campo-sol section,body.campo-sol article,body.campo-sol .card,body.campo-sol main{background:#fff!important;color:#000!important}
+body.campo-sol p,body.campo-sol li,body.campo-sol h1,body.campo-sol h2,body.campo-sol h3,body.campo-sol span,body.campo-sol td,body.campo-sol th{color:#000!important}
+body.campo-sol a{color:#1d4ed8!important;text-decoration:underline}
+</style>
+<div id="campo-bar"><button type="button" id="campo-sol-btn" aria-label="Alternar modo sol alto contraste">☀ Sol</button></div>
+<script>
+(function(){
+ var SYN={"homem ao mar": "queda no mar", "fogo": "incêndio"};
+ document.addEventListener('input',function(e){
+   var t=e.target; if(!t||t.tagName!=='INPUT')return;
+   var v=(t.value||'').trim().toLowerCase();
+   if(SYN[v]){t.value=SYN[v];}
+ },true);
+ var btn=document.getElementById('campo-sol-btn');
+ try{if(localStorage.getItem('campo-sol')==='1')document.body.classList.add('campo-sol');}catch(e){}
+ if(btn)btn.addEventListener('click',function(){
+   var on=document.body.classList.toggle('campo-sol');
+   try{localStorage.setItem('campo-sol',on?'1':'0');}catch(e){}
+ });
+})();
+</script>
 </body>
 </html>
